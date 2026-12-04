@@ -19,7 +19,10 @@ const LAYERS = {
     airquality: [require('./layers/airquality').fetchAirQuality, 3],
     aurora: [require('./layers/aurora').fetchAurora, 0],
     rates: [require('./layers/rates').fetchRates, 3],
-    holidays: [require('./layers/holidays').fetchHolidays, 24]
+    holidays: [require('./layers/holidays').fetchHolidays, 24],
+    warnings: [require('./layers/warnings').fetchWarnings, 0],
+    floods: [require('./layers/floods').fetchFloods, 0],
+    electricity: [require('./layers/electricity').fetchElectricity, 0]
 };
 
 async function runLayer(name, [fetchLayer, maxAgeHours]) {

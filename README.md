@@ -2,7 +2,7 @@
 
 A clickable map of live public data for every county in the UK, published as a static site on GitHub Pages. It is the UK sister of [Ireland Now](https://jimcottam1.github.io/ireland-now/) and [World Now](https://jimcottam1.github.io/world-now/), and runs on the same machinery as World Now.
 
-The map has 97 areas: England's 48 ceremonial counties, Wales's 8 preserved counties, Scotland's 35 lieutenancy areas and Northern Ireland's 6 counties. Click one for its weather now, 3-day forecast, daylight, air quality, Northern Lights chance, bank holidays, earthquakes and webcams. Colour the map by temperature, feels-like, rain today, wind, humidity, air quality or day length, and switch on night shading, earthquakes and webcams.
+The map has 97 areas: England's 48 ceremonial counties, Wales's 8 preserved counties, Scotland's 35 lieutenancy areas and Northern Ireland's 6 counties. Click one for its Met Office weather warnings, flood alerts (England), weather now, 3-day forecast, daylight, air quality, how clean its electricity is, Northern Lights chance, bank holidays, earthquakes and webcams. Colour the map by warnings, floods, clean power, temperature, feels-like, rain today, wind, humidity, air quality or day length, and switch on night shading, warning areas, flood warnings, earthquakes and webcams.
 
 ## How it works
 
@@ -18,6 +18,9 @@ There's no server or database. Each layer is a small script in `scripts/layers/`
 
 | Layer | Source | Refreshed |
 | --- | --- | --- |
+| Weather warnings | Met Office National Severe Weather Warnings via [MeteoAlarm](https://feeds.meteoalarm.org/) (EUMETNET, CC BY 4.0), with each warning's area outline matched to counties. The Met Office's own RSS is under `/public/data/`, which its robots.txt disallows | Hourly |
+| Flood alerts and warnings | [Environment Agency flood monitoring API](https://environment.data.gov.uk/flood-monitoring/doc/reference) (Open Government Licence), England only. Flood areas (about 4,200 points) are refetched weekly to place each warning in a county | Hourly |
+| Electricity | [Carbon Intensity API](https://carbonintensity.org.uk/) (NESO and University of Oxford, CC BY 4.0): carbon intensity and generation mix for 14 GB regions, matched to counties by a fixed table, and the GB forecast for the next 24 hours. Not Northern Ireland | Hourly |
 | Weather now | [Open-Meteo](https://open-meteo.com/) (CC BY 4.0) at a point well inside each county | Hourly |
 | Forecast, sunrise and sunset | Open-Meteo, next 3 days | Every 6 hours |
 | Air quality | [Open-Meteo air quality](https://open-meteo.com/en/docs/air-quality-api) (Copernicus CAMS model estimate, US AQI) | Every 3 hours |

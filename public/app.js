@@ -2,7 +2,7 @@
 (function () {
     'use strict';
 
-    const LAYERS = ['weather', 'airquality', 'earthquakes', 'webcams', 'aurora', 'rates', 'holidays'];
+    const LAYERS = ['weather', 'airquality', 'earthquakes', 'webcams', 'aurora', 'rates', 'holidays', 'warnings', 'floods', 'electricity'];
     const NATIONS = ['England', 'Scotland', 'Wales', 'Northern Ireland'];
     const data = {};
     let status = null;
@@ -11,7 +11,7 @@
     let selected = null;    // county id
     let view = 'temperature';
     // Night first, so it's drawn under the dots
-    const overlays = { night: true, quakes: true, webcams: false };
+    const overlays = { night: true, warnings: true, floods: true, quakes: false, webcams: false };
     const overlayLayers = {};
 
     // ---------- Helpers ----------
@@ -103,7 +103,39 @@
 
     const W = id => data.weather?.counties?.[id];
 
+    const WARN_COLOURS = { yellow: '#f5d90a', amber: '#f28c1f', red: '#d7263d' };
+    const NOT_COVERED = '#e9ece9';
+    const isEngland = id => props(id)?.nation === 'England';
+    const floodCount = id => { const c = data.floods?.counties?.[id]; return c ? c.severe + c.warning + c.alert : 0; };
+    const floodWorst = id => { const c = data.floods?.counties?.[id]; return !c ? null : c.severe ? 'severe' : c.warning ? 'warning' : 'alert'; };
+    const elecRegion = id => data.electricity?.regions?.[data.electricity?.counties?.[id]];
+
     const VIEWS = {
+        warnings: {
+            label: 'Warnings', title: 'Met Office weather warnings now and coming',
+            value: id => data.warnings ? (data.warnings.counties?.[id] || 'none') : null,
+            colour: v => v == null ? '#d6dbd8' : WARN_COLOURS[v] || '#dfeee6',
+            legend: () => `<div class="legend-title">Met Office weather warnings ${helpFor('warnings')}</div>
+                ${[['#dfeee6', 'No warning'], [WARN_COLOURS.yellow, 'Yellow'], [WARN_COLOURS.amber, 'Amber'], [WARN_COLOURS.red, 'Red']].map(([c, t]) =>
+                    `<div class="legend-row"><span class="legend-swatch" style="background:${c}"></span>${t}</div>`).join('')}`,
+            describe: v => v == null ? 'No data' : v === 'none' ? 'No weather warning' : `${v[0].toUpperCase()}${v.slice(1)} warning`
+        },
+        floods: {
+            label: 'Floods', title: 'Flood alerts and warnings in force (England)',
+            value: id => !data.floods ? null : isEngland(id) ? floodCount(id) : undefined,
+            colour: v => v === undefined ? NOT_COVERED : v == null ? '#d6dbd8' : v === 0 ? '#dfeee6' : ramp([[1, '#bcd9ee'], [3, '#5b9bd5'], [8, '#1f4e8c'], [20, '#14274e']], v),
+            legend: () => `<div class="legend-title">Flood alerts and warnings in force ${helpFor('floods')}</div>
+                ${[['#dfeee6', 'None'], ['#bcd9ee', '1'], ['#5b9bd5', '3'], ['#1f4e8c', '8 or more'], [NOT_COVERED, 'Not covered (outside England)']].map(([c, t]) =>
+                    `<div class="legend-row"><span class="legend-swatch" style="background:${c}"></span>${t}</div>`).join('')}`,
+            describe: v => v === undefined ? 'Not covered (England only)' : v == null ? 'No data' : v === 0 ? 'No flood alerts or warnings' : `${v} flood alert${v === 1 ? '' : 's'} or warning${v === 1 ? '' : 's'}`
+        },
+        clean: {
+            label: 'Clean power', title: 'Carbon intensity of electricity now (g CO₂ per kWh)',
+            value: id => props(id)?.nation === 'Northern Ireland' ? undefined : elecRegion(id)?.intensity,
+            colour: v => v === undefined ? NOT_COVERED : v == null ? '#d6dbd8' : ramp([[0, '#1b7f4f'], [60, '#7cc47a'], [140, '#d9d36b'], [220, '#e0a35b'], [320, '#a9714b'], [420, '#5b3a29']], v),
+            ramp: [['1b7f4f', '7cc47a', 'd9d36b', 'e0a35b', 'a9714b', '5b3a29'], ['0 g', '420+ g']],
+            describe: v => v === undefined ? 'Not covered (separate all-island grid)' : v == null ? 'No figure' : `${v} g CO₂ per kWh`
+        },
         temperature: {
             label: 'Temperature', title: 'Temperature now',
             value: id => W(id)?.temp,
@@ -190,8 +222,26 @@
     function colourFor(id) {
         const v = VIEWS[view];
         const raw = v.value(id);
+        if (v.colour) return v.colour(raw);
         const value = v.transform ? v.transform(raw) : raw;
         return value == null ? '#d6dbd8' : ramp(v.stops.map(([s, c]) => [s, '#' + c]), value);
+    }
+
+    // ---------- Electricity ----------
+
+    const MIX_PARTS = [['gas', 'Gas', '#e07b39'], ['coal', 'Coal', '#3f3f46'], ['biomass', 'Biomass', '#2ca02c'], ['imports', 'Imports', '#8c8c8c'], ['other', 'Other', '#b8b8b8'],
+        ['nuclear', 'Nuclear', '#9467bd'], ['hydro', 'Hydro', '#1f77b4'], ['wind', 'Wind', '#17becf'], ['solar', 'Solar', '#f2c418']];
+    const INDEX_PILL = { 'very low': 'down', low: 'down', moderate: 'warn', high: 'bad', 'very high': 'bad' };
+    /** The cleanest half hour in the next 24 hours, for Great Britain. */
+    function cleanestSlot() {
+        const f = (data.electricity?.forecast || []).filter(([t]) => Date.parse(t) >= Date.now() - 1800000);
+        return f.length ? f.reduce((best, x) => (x[1] < best[1] ? x : best)) : null;
+    }
+    function mixBar(mix) {
+        const parts = MIX_PARTS.map(([key, label, colour]) => [label, colour, mix[key] || 0]).filter(([, , v]) => v > 0);
+        const total = parts.reduce((t, [, , v]) => t + v, 0) || 1;
+        return `<div class="mixbar" role="img" aria-label="${esc(parts.map(([l, , v]) => `${l} ${v}%`).join(', '))}">${parts.map(([l, c, v]) => `<span style="width:${(100 * v / total).toFixed(2)}%;background:${c}" title="${esc(`${l} ${v}%`)}"></span>`).join('')}</div>
+            <ul class="mixkey">${parts.filter(([, , v]) => v >= 1).sort((a, b) => b[2] - a[2]).map(([l, c, v]) => `<li><i style="background:${c}"></i>${esc(l)} ${esc(Math.round(v))}%</li>`).join('')}</ul>`;
     }
 
     // ---------- Dots ----------
@@ -212,10 +262,30 @@
     // The night side of the Earth, worked out from the clock (sky.js) and moved every few minutes
     const nightShape = () => L.polygon(Sky.nightPolygon(new Date()), { stroke: false, fillColor: '#0b1530', fillOpacity: 0.22, interactive: false });
 
+    const FLOOD_COLOURS = { severe: '#7a0019', warning: '#d7263d', alert: '#f59e0b' };
+    const FLOOD_NAMES = { severe: 'Severe flood warning', warning: 'Flood warning', alert: 'Flood alert' };
+    const govLink = u => /^https:\/\/check-for-flooding\.service\.gov\.uk\//.test(u || '') ? u : null;
+    const warnWhen = w => `${w.onset && Date.parse(w.onset) > Date.now() ? `From ${clock(w.onset)} to` : 'Until'} ${clock(w.expires)}`;
+
     const OVERLAYS = {
         night: {
             label: 'Night', colour: '#2b3a67', name: 'Night',
             build: () => L.layerGroup([nightShape()])
+        },
+        warnings: {
+            label: 'Warning areas', colour: WARN_COLOURS.amber, name: 'Weather warning',
+            // Outlines only (not clickable), so the counties under them can still be clicked
+            build: () => L.layerGroup((data.warnings?.warnings || []).slice().reverse().map(w => L.polygon(w.outline.map(r => r.map(([x, y]) => [y, x])), {
+                color: WARN_COLOURS[w.level], weight: 2.5, dashArray: w.onset && Date.parse(w.onset) > Date.now() ? '6 5' : null, fill: false, interactive: false
+            })))
+        },
+        floods: {
+            label: 'Flood warnings', colour: '#2f6fd6', name: 'Flood',
+            build: () => L.layerGroup((data.floods?.floods || []).filter(f => f.lat != null).map(f => L.circleMarker([f.lat, f.lon], {
+                radius: f.level === 'alert' ? 5 : 7, weight: 1.5, color: '#fff', fillColor: FLOOD_COLOURS[f.level], fillOpacity: 0.95
+            }).bindPopup(`<strong>${esc(f.area)}</strong><br>${esc(FLOOD_NAMES[f.level])}${f.river ? ` · ${esc(f.river)}` : ''}<br>
+                <span class="popup-meta">Updated ${esc(clock(f.changed))}</span><br>
+                ${govLink(f.url) ? `<a href="${esc(f.url)}" target="_blank" rel="noopener">Details on GOV.UK ↗</a>` : ''}`)))
         },
         quakes: {
             label: 'Earthquakes', colour: '#d7263d', name: 'Earthquake',
@@ -240,6 +310,8 @@
     // What each dot colour means: [colour, label]
     const DOT_KEYS = {
         night: [['#0b1530', 'Shaded: where it’s night now']],
+        warnings: [[WARN_COLOURS.yellow, 'Yellow warning area'], [WARN_COLOURS.amber, 'Amber'], [WARN_COLOURS.red, 'Red'], ['#bbb', 'Dashed: starts later']],
+        floods: [[FLOOD_COLOURS.alert, 'Flood alert'], [FLOOD_COLOURS.warning, 'Flood warning'], [FLOOD_COLOURS.severe, 'Severe flood warning']],
         quakes: [['#d7263d', 'Last 7 days'], ['#f59e0b', 'Last 2 months'], ['#a8a29e', 'Earlier this year'], ['#bbb', 'Bigger circle = bigger quake']],
         webcams: [['#be185d', 'Webcam (opens on Windy.com)'], ['#e3a6c4', 'Picture not updated for over a day']]
     };
@@ -436,10 +508,17 @@
     let legendOpen = null;
     function renderLegend() {
         const v = VIEWS[view];
-        const gradient = v.stops.map(([, c], i) => `#${c} ${Math.round(100 * i / (v.stops.length - 1))}%`).join(', ');
-        let html = `<div class="legend-title">${esc(v.title)} ${helpFor(VIEW_HELP[view])}</div>
-            <div class="legend-ramp" style="background:linear-gradient(90deg, ${gradient})"></div>
-            <div class="legend-ends"><span>${esc(v.ends[0])}</span><span>${esc(v.ends[1])}</span></div>`;
+        let html;
+        if (v.legend) html = v.legend();
+        else {
+            const colours = v.ramp ? v.ramp[0] : v.stops.map(([, c]) => c);
+            const ends = v.ramp ? v.ramp[1] : v.ends;
+            const gradient = colours.map((c, i) => `#${c} ${Math.round(100 * i / (colours.length - 1))}%`).join(', ');
+            html = `<div class="legend-title">${esc(v.title)} ${helpFor(VIEW_HELP[view])}</div>
+                <div class="legend-ramp" style="background:linear-gradient(90deg, ${gradient})"></div>
+                <div class="legend-ends"><span>${esc(ends[0])}</span><span>${esc(ends[1])}</span></div>
+                ${v === VIEWS.clean ? `<div class="legend-row"><span class="legend-swatch" style="background:${NOT_COVERED}"></span>Northern Ireland: not covered</div>` : ''}`;
+        }
         const keys = Object.entries(DOT_KEYS).filter(([name]) => overlays[name]);
         if (keys.length) {
             html += `<details class="legend-dots"${keys.length <= 2 ? ' open' : ''}><summary>Dots on the map</summary>${keys.map(([name, rows]) => `
@@ -506,6 +585,22 @@
         const at = (iso, maxHours, prefix = 'Data from') => iso ? { text: `${prefix} ${clock(iso)}`, old: hoursOld(iso) > maxHours } : null;
         const wx = data.weather;
         const cards = [];
+        const ws = data.warnings?.warnings;
+        if (ws) {
+            const n = l => ws.filter(w => w.level === l).length;
+            const parts = ['red', 'amber', 'yellow'].filter(n).map(l => `${n(l)} ${l}`);
+            cards.push(['Weather warnings', ws.length ? fmt(ws.length) : 'None', ws.length ? `${parts.join(', ')}, now or coming` : 'from the Met Office', at(data.warnings.sourceTime, 3, 'Checked')]);
+        }
+        const fl = data.floods?.floods;
+        if (fl) {
+            const warn = fl.filter(f => f.level !== 'alert').length;
+            cards.push(['Flood warnings', fmt(warn), `and ${fmt(fl.length - warn)} flood alert${fl.length - warn === 1 ? '' : 's'} in England`, at(data.floods.sourceTime, 3, 'Checked')]);
+        }
+        const el = data.electricity;
+        if (el?.gb) {
+            const best = cleanestSlot();
+            cards.push(['Electricity now', `${el.gb.intensity} g`, `CO₂ per kWh (${el.gb.index})${best ? `, cleanest ${ukTime(best[0])}` : ''}`, at(el.sourceTime, 2, 'Figures for')]);
+        }
         const warmest = ranked(id => W(id)?.temp)[0];
         const coldest = ranked(id => W(id)?.temp, true)[0];
         const windiest = ranked(id => W(id)?.gust ?? W(id)?.wind)[0];
@@ -575,6 +670,34 @@
     const placeOn = (rows, value) => rows.map(r => ({ ...r, now: value != null && value >= r.from && value < r.to }));
 
     const HELP = {
+        warnings: () => help('Weather warnings', {
+            intro: 'The Met Office’s National Severe Weather Warnings, for rain, wind, snow, ice, fog, thunderstorms and heat, as published through MeteoAlarm.',
+            rows: [
+                { range: 'Yellow', name: 'Be aware', colour: WARN_COLOURS.yellow, text: 'Some disruption is possible; plan ahead.' },
+                { range: 'Amber', name: 'Be prepared', colour: WARN_COLOURS.amber, text: 'Disruption and risk to life and property are likely.' },
+                { range: 'Red', name: 'Take action', colour: WARN_COLOURS.red, text: 'Dangerous weather is expected: follow the advice of the emergency services.' }
+            ],
+            note: 'The map shows warnings in force now and those starting later. A county counts if any part of it is in the warning area.'
+        }),
+        floods: () => help('Flood alerts and warnings', {
+            intro: 'Live from the Environment Agency, for England only. Scotland (SEPA), Wales (Natural Resources Wales) and Northern Ireland have their own services.',
+            rows: [
+                { range: 'Alert', name: 'Flooding is possible', colour: FLOOD_COLOURS.alert, text: 'Be prepared.' },
+                { range: 'Warning', name: 'Flooding is expected', colour: FLOOD_COLOURS.warning, text: 'Act now.' },
+                { range: 'Severe', name: 'Danger to life', colour: FLOOD_COLOURS.severe, text: 'Follow the advice of the emergency services.' }
+            ]
+        }),
+        electricity: () => help('Carbon intensity of electricity', {
+            intro: 'Grams of CO₂ given off for each kWh of electricity used, for the half hour now, from the Carbon Intensity API (NESO and the University of Oxford). Lower is cleaner: wind, solar, nuclear and hydro give off almost none.',
+            rows: [
+                { range: '0–40', name: 'Very low', colour: '#1b7f4f', text: 'Mostly wind, nuclear or hydro.' },
+                { range: '40–130', name: 'Low', colour: '#7cc47a' },
+                { range: '130–210', name: 'Moderate', colour: '#d9d36b' },
+                { range: '210–310', name: 'High', colour: '#e0a35b' },
+                { range: '310+', name: 'Very high', colour: '#a9714b', text: 'Mostly gas.' }
+            ],
+            note: 'Figures are for each of 14 regions, which follow the old electricity board areas rather than county lines. Northern Ireland is on the all-island grid and isn’t covered. Running dishwashers and chargers at the cleanest time cuts emissions.'
+        }),
         temperature: () => help('Temperature', {
             intro: 'The temperature now from the Open-Meteo weather model, at one point well inside each county (not a weather station).',
             note: 'Hills, coasts and towns can be a few degrees different from the point shown.'
@@ -672,15 +795,17 @@
         })
     };
     const SECTION_HELP = {
+        'Weather warnings': 'warnings', 'Flood alerts and warnings': 'floods', 'Floods in England': 'floods', 'Electricity now': 'electricity', 'Cleanest and dirtiest electricity now': 'electricity',
         'Weather now': 'weather', 'Air quality': 'aqi', 'Worst air right now': 'aqi', 'Earthquakes': 'quakes', 'Earthquakes this year': 'quakes',
         'Northern Lights': 'kp', 'The pound': 'pound', 'Webcams': 'webcams', 'Bank holidays': 'holidays', 'Next bank holidays': 'holidays',
         'Warmest counties right now': 'temps', 'Coldest counties right now': 'temps'
     };
     const CARD_HELP = {
+        'Weather warnings': 'warnings', 'Flood warnings': 'floods', 'Electricity now': 'electricity',
         'Warmest now': 'temps', 'Coldest now': 'temps', 'Windiest now': 'wind', 'Wettest today': 'rain', 'Worst air now': 'aqi',
         'Northern Lights': 'kp', 'Pound': 'pound', 'Next bank holiday': 'holidays', 'Earthquakes this year': 'quakes', 'Daylight today': 'daylength', 'Moon': 'moon'
     };
-    const VIEW_HELP = { temperature: 'temperature', feels: 'feels', rain: 'rain', wind: 'wind', humidity: 'humidity', air: 'aqi', daylength: 'daylength' };
+    const VIEW_HELP = { warnings: 'warnings', floods: 'floods', clean: 'electricity', temperature: 'temperature', feels: 'feels', rain: 'rain', wind: 'wind', humidity: 'humidity', air: 'aqi', daylength: 'daylength' };
     const helpFor = key => (key && HELP[key] ? HELP[key]() : '');
 
     // Help boxes are position: fixed so scrolling panels can't clip them; place each beside its ⓘ,
@@ -723,12 +848,47 @@
             <span class="meta">${esc(h.date === today ? 'Today' : dayLabel(h.date))}${h.nations.length < 4 ? ` · ${esc(h.nations.join(', '))}` : ''}</span></li>`).join('')}</ul>` : '<p class="soft">None in the list yet.</p>';
     }
 
+    function warningItems(list) {
+        return `<ul class="list">${list.map(w => `<li><span class="pill" style="background:${WARN_COLOURS[w.level]};color:${w.level === 'yellow' ? '#3d3500' : '#fff'}">${esc(w.level)}</span>
+            <strong>${esc(w.title)}</strong>
+            <span class="meta">${esc(warnWhen(w))}</span>
+            ${w.headline ? `<span class="meta">${esc(w.headline)}</span>` : ''}</li>`).join('')}</ul>`;
+    }
+    const warningsAsOf = () => asOf(`Checked ${clock(data.warnings.sourceTime)}`, hoursOld(data.warnings.sourceTime) > 3);
+    const floodItems = list => `<ul class="list">${list.map(f => `<li>${govLink(f.url) ? `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.area)}</a>` : esc(f.area)}
+        <span class="meta"><span style="color:${FLOOD_COLOURS[f.level]}">●</span> ${esc(FLOOD_NAMES[f.level])} · ${esc(clock(f.changed))}${f.county && !selected ? ` · ${countyLink(f.county)}` : ''}</span></li>`).join('')}</ul>`;
+    const OTHER_FLOODS = {
+        Scotland: ['SEPA flood updates', 'https://floodline.sepa.org.uk/floodupdates/'],
+        Wales: ['Natural Resources Wales flood warnings', 'https://flood-warning.naturalresources.wales/'],
+        'Northern Ireland': ['NI Direct flooding advice', 'https://www.nidirect.gov.uk/articles/flooding']
+    };
+
     function countyPanel(id) {
         const p = props(id);
         const w = W(id);
         let html = `<a href="#" data-back class="muted">← Whole UK</a>
             <h2 style="margin-top:6px">${esc(p.name)}</h2>
             <div class="irish">${esc(p.nation)}</div>`;
+
+        // Weather warnings first: they matter most when there are any
+        const wl = (data.warnings?.warnings || []).filter(w => w.counties.includes(id));
+        if (wl.length) html += section('Weather warnings', warningItems(wl) + warningsAsOf(), ['metoffice.gov.uk', 'https://www.metoffice.gov.uk/weather/warnings-and-advice/uk-warnings']);
+
+        // Floods: near the top when there are any here, otherwise further down
+        let floodHtml = '';
+        if (data.floods) {
+            if (p.nation === 'England') {
+                const fs = data.floods.floods.filter(f => f.county === id);
+                floodHtml = section('Flood alerts and warnings', (fs.length ? floodItems(fs.slice(0, 8)) + (fs.length > 8 ? `<p class="muted">and ${esc(fs.length - 8)} more on the map.</p>` : '')
+                    : '<p class="soft">None in force.</p>') + asOf(`Environment Agency, checked ${clock(data.floods.sourceTime)}`, hoursOld(data.floods.sourceTime) > 3),
+                    ['GOV.UK', 'https://check-for-flooding.service.gov.uk/']);
+            } else if (OTHER_FLOODS[p.nation]) {
+                const [label, url] = OTHER_FLOODS[p.nation];
+                floodHtml = section('Flood alerts and warnings', `<p class="soft">Not shown here yet: the Environment Agency covers England only. See <a href="${esc(url)}" target="_blank" rel="noopener">${esc(label)} ↗</a>.</p>`);
+            }
+        }
+        const floodsFirst = floodCount(id) > 0;
+        if (floodsFirst) html += floodHtml;
 
         // Weather now
         html += section('Weather now', w ? `
@@ -776,6 +936,22 @@
                 ${asOf(`NOAA reading for ${clock(au.sourceTime)}`, hoursOld(au.sourceTime) > 6)}`, ['NOAA', 'https://www.swpc.noaa.gov/products/aurora-30-minute-forecast']);
         }
 
+        if (!floodsFirst) html += floodHtml;
+
+        // Electricity
+        const reg = elecRegion(id);
+        if (reg) {
+            const best = cleanestSlot();
+            html += section('Electricity now', `
+                <div class="row"><span class="big">${esc(reg.intensity)} g</span><span class="pill ${INDEX_PILL[reg.index] || ''}">${esc(reg.index)}</span></div>
+                <p class="soft">CO₂ per kWh in the <strong>${esc(reg.name)}</strong> region, ${esc(reg.clean)}% from wind, solar, nuclear and hydro.</p>
+                ${mixBar(reg.mix)}
+                ${best ? `<p class="muted">Cleanest time in the next 24 hours across Great Britain: about ${esc(ukTime(best[0]))}${ukDate(new Date(best[0])) !== ukDate() ? ' tomorrow' : ''} (${esc(best[1])} g).</p>` : ''}
+                ${asOf(`Figures for ${clock(data.electricity.sourceTime)}`, hoursOld(data.electricity.sourceTime) > 2)}`, ['carbonintensity.org.uk', 'https://carbonintensity.org.uk/']);
+        } else if (data.electricity && p.nation === 'Northern Ireland') {
+            html += section('Electricity now', '<p class="soft">Northern Ireland is on the all-island grid with Ireland, which this data doesn’t cover.</p>');
+        }
+
         // Bank holidays for its nation
         if (data.holidays) html += section('Bank holidays', `<p class="soft">Next in ${esc(p.nation)}:</p>${holidayList(p.nation)}`, ['Nager.Date', 'https://date.nager.at/']);
 
@@ -803,9 +979,20 @@
 
     function ukPanel() {
         const list = (rows, show) => `<ul class="list">${rows.map(([id, v]) => `<li>${countyLink(id)} <span class="meta">${esc(show(v, id))}</span></li>`).join('')}</ul>`;
-        let html = `<h2>The UK now</h2><p class="panel-intro soft">Click a county for its weather, forecast, air quality, Northern Lights chance, bank holidays, earthquakes and webcams.
+        let html = `<h2>The UK now</h2><p class="panel-intro soft">Click a county for its weather warnings, weather, forecast, floods, electricity, air quality, Northern Lights chance, bank holidays, earthquakes and webcams.
             Colour the map with the buttons above it, and switch dots on and off.</p>`;
 
+        if (data.warnings) {
+            const ws = data.warnings.warnings;
+            html += section('Weather warnings', (ws.length ? warningItems(ws) : '<p class="soft">No Met Office weather warnings in force or coming.</p>') + warningsAsOf(),
+                ['metoffice.gov.uk', 'https://www.metoffice.gov.uk/weather/warnings-and-advice/uk-warnings']);
+        }
+        if (data.floods) {
+            const fs = data.floods.floods;
+            html += section('Floods in England', (fs.length ? floodItems(fs.slice(0, 8)) + (fs.length > 8 ? `<p class="muted">and ${esc(fs.length - 8)} more. Switch on <strong>Flood warnings</strong> to see them all.</p>` : '')
+                : '<p class="soft">No flood alerts or warnings in force.</p>') + asOf(`Environment Agency, checked ${clock(data.floods.sourceTime)}`, hoursOld(data.floods.sourceTime) > 3),
+                ['GOV.UK', 'https://check-for-flooding.service.gov.uk/']);
+        }
         if (data.weather) {
             const temp = id => W(id)?.temp;
             html += section('Warmest counties right now', list(ranked(temp).slice(0, 5), v => `${v.toFixed(1)}°C`))
@@ -833,6 +1020,14 @@
             const qs = data.earthquakes.quakes;
             html += section('Earthquakes this year', qs.length ? `<ul class="list">${qs.slice(0, 6).map(quakeItem).join('')}</ul>${quakesAsOf()}`
                 : '<p class="soft">None in the USGS catalogue in the last year.</p>', ['usgs.gov', 'https://earthquake.usgs.gov/earthquakes/map/']);
+        }
+        const el = data.electricity;
+        if (el?.regions) {
+            const regs = Object.values(el.regions).sort((a, b) => a.intensity - b.intensity);
+            const best = cleanestSlot();
+            html += section('Cleanest and dirtiest electricity now', `<ul class="list">${[...regs.slice(0, 3), ...regs.slice(-3)].map(r => `<li>${esc(r.name)} <span class="meta">${esc(r.intensity)} g CO₂/kWh · ${esc(r.clean)}% wind, solar, nuclear, hydro</span></li>`).join('')}</ul>
+                ${el.gb ? `<p class="soft">Great Britain: <strong>${esc(el.gb.intensity)} g</strong> (${esc(el.gb.index)}).${best ? ` Cleanest in the next 24 hours: about ${esc(ukTime(best[0]))}${ukDate(new Date(best[0])) !== ukDate() ? ' tomorrow' : ''}.` : ''}</p>` : ''}
+                ${asOf(`Figures for ${clock(el.sourceTime)}`, hoursOld(el.sourceTime) > 2)}`, ['carbonintensity.org.uk', 'https://carbonintensity.org.uk/']);
         }
         const r = data.rates;
         if (r?.perPound) {
